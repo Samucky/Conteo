@@ -28,8 +28,13 @@ authRoutes.post('/bootstrap', async (req, res) => {
   try {
     const { name, email, password, secret } = req.body;
     const setupSecret = process.env.SETUP_SECRET;
+    const hasSuperAdmin = await User.exists({ role: 'super_admin' });
 
-    if (!setupSecret || secret !== setupSecret) {
+    if (hasSuperAdmin) {
+      if (!setupSecret || secret !== setupSecret) {
+        return res.status(401).json({ success: false, message: 'Secret de setup inválido' });
+      }
+    } else if (setupSecret && secret !== setupSecret) {
       return res.status(401).json({ success: false, message: 'Secret de setup inválido' });
     }
 
