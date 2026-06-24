@@ -5,22 +5,29 @@ const Product = require('../models/Product');
 const { authenticate, authorize } = require('../middleware/auth');
 const { resolveSku } = require('../utils/skuParser');
 
+const ALL_ROLES = ['user', 'admin', 'super_admin'];
+const VIEWERS = ['user', 'admin', 'super_admin'];
+
 const getStartOfDay = (date = new Date()) => {
   const d = new Date(date);
   d.setHours(0, 0, 0, 0);
   return d;
 };
 
+const resolveAreaId = (user, areaParam) => {
+  if (user.role === 'user') {
+    return user.assignedArea?._id || user.assignedArea || null;
+  }
+  return areaParam || null;
+};
+
 router.use(authenticate);
 
-router.get('/daily-status', authorize('user', 'admin', 'super_admin'), async (req, res) => {
+router.get('/daily-status', authorize(...ALL_ROLES), async (req, res) => {
   try {
-    let areaId = req.query.area;
-    if (req.user.role === 'user') {
-      areaId = req.user.assignedArea?._id || req.user.assignedArea;
-      if (!areaId) {
-        return res.status(403).json({ success: false, message: 'No tienes área asignada' });
-      }
+    const areaId = resolveAreaId(req.user, req.query.area);
+    if (!areaId) {
+      return res.status(400).json({ success: false, message: 'Selecciona un área' });
     }
 
     const today = getStartOfDay();
@@ -36,19 +43,68 @@ router.get('/daily-status', authorize('user', 'admin', 'super_admin'), async (re
       };
     });
 
-    res.json({ success: true, data: { date: today, counts: status } });
+    res.json({ success: true, data: { date: today, area: areaId, counts: status } });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-router.post('/session/start', authorize('user'), async (req, res) => {
+router.get('/history', authorize(...VIEWERS), async (req, res) => {
   try {
-    const { countNumber } = req.body;
-    const areaId = req.user.assignedArea?._id || req.user.assignedArea;
+    const filter = {};
+    const areaId = resolveAreaId(req.user, req.query.area);
+    if (areaId) filter.area = areaId;
+    else if (req.user.role === 'user') {
+      return res.status(403).json({ success: false, message: 'No tienes área asignada' });
+    }
+
+    if (req.query.date) {
+      filter.date = getStartOfDay(new Date(req.query.date));
+    }
+
+    const sessions = await CountSession.find(filter)
+      .populate('area', 'name code')
+      .populate('user', 'name email')
+      .sort({ date: -1, countNumber: -1 })
+      .limit(100);
+
+    res.json({ success: true, data: sessions });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.get('/records', authorize(...VIEWERS), async (req, res) => {
+  try {
+    const filter = {};
+    if (req.query.session) filter.session = req.query.session;
+
+    const areaId = resolveAreaId(req.user, req.query.area);
+    if (areaId) {
+      const sessions = await CountSession.find({ area: areaId }).select('_id');
+      filter.session = { $in: sessions.map((s) => s._id) };
+    } else if (req.user.role === 'user') {
+      return res.status(403).json({ success: false, message: 'No tienes área asignada' });
+    }
+
+    const records = await CountRecord.find(filter)
+      .populate({ path: 'session', select: 'countNumber date area', populate: { path: 'area', select: 'name code' } })
+      .sort({ recordedAt: -1 })
+      .limit(200);
+
+    res.json({ success: true, data: records });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/session/start', authorize(...ALL_ROLES), async (req, res) => {
+  try {
+    const { countNumber, area } = req.body;
+    const areaId = resolveAreaId(req.user, area || req.query.area);
 
     if (!areaId) {
-      return res.status(403).json({ success: false, message: 'No tienes área asignada' });
+      return res.status(400).json({ success: false, message: 'Selecciona un área para contar' });
     }
 
     if (![1, 2, 3].includes(countNumber)) {
@@ -92,10 +148,9 @@ router.post('/session/start', authorize('user'), async (req, res) => {
   }
 });
 
-router.post('/record', authorize('user'), async (req, res) => {
+router.post('/record', authorize(...ALL_ROLES), async (req, res) => {
   try {
-    const { sessionId, sku, countedQuantity, discrepancyType } = req.body;
-    const areaId = req.user.assignedArea?._id || req.user.assignedArea;
+    const { sessionId, sku, countedQuantity, discrepancyType, area } = req.body;
 
     if (!sessionId || !sku || countedQuantity === undefined) {
       return res.status(400).json({ success: false, message: 'Datos incompletos' });
@@ -106,19 +161,17 @@ router.post('/record', authorize('user'), async (req, res) => {
       return res.status(400).json({ success: false, message: 'Sesión de conteo no válida' });
     }
 
+    const areaId = session.area.toString();
     const normalizedSku = resolveSku(sku);
     if (!normalizedSku) {
-      return res.status(400).json({
-        success: false,
-        message: 'Código inválido: omite el primer dígito y usa 6 dígitos',
-      });
+      return res.status(400).json({ success: false, message: 'Código inválido' });
     }
 
     const product = await Product.findOne({ sku: normalizedSku, area: areaId, isActive: true })
       .populate('category', 'name prefix');
 
     if (!product) {
-      return res.status(404).json({ success: false, message: 'Producto no encontrado en tu área' });
+      return res.status(404).json({ success: false, message: 'Producto no encontrado en el área' });
     }
 
     const hasDiscrepancy = countedQuantity < product.expectedStock;
@@ -159,7 +212,7 @@ router.post('/record', authorize('user'), async (req, res) => {
   }
 });
 
-router.post('/session/:id/complete', authorize('user'), async (req, res) => {
+router.post('/session/:id/complete', authorize(...ALL_ROLES), async (req, res) => {
   try {
     const session = await CountSession.findById(req.params.id);
     if (!session) {
@@ -176,7 +229,7 @@ router.post('/session/:id/complete', authorize('user'), async (req, res) => {
   }
 });
 
-router.get('/session/:id/records', authorize('user', 'admin', 'super_admin'), async (req, res) => {
+router.get('/session/:id/records', authorize(...VIEWERS), async (req, res) => {
   try {
     const records = await CountRecord.find({ session: req.params.id })
       .populate('product', 'name sku')

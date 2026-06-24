@@ -3,6 +3,8 @@ const Category = require('../models/Category');
 const { authenticate, authorize } = require('../middleware/auth');
 const { extractSkuPrefix, resolveSku } = require('../utils/skuParser');
 
+const MANAGERS = ['super_admin', 'admin'];
+
 router.use(authenticate);
 
 router.get('/', async (req, res) => {
@@ -14,7 +16,7 @@ router.get('/', async (req, res) => {
   }
 });
 
-router.post('/', authorize('super_admin'), async (req, res) => {
+router.post('/', authorize(...MANAGERS), async (req, res) => {
   try {
     const { name, prefix, description } = req.body;
     if (!name || !prefix) {
@@ -31,6 +33,33 @@ router.post('/', authorize('super_admin'), async (req, res) => {
   }
 });
 
+router.patch('/:id', authorize(...MANAGERS), async (req, res) => {
+  try {
+    const category = await Category.findByIdAndUpdate(req.params.id, req.body, {
+      new: true,
+      runValidators: true,
+    });
+    if (!category) {
+      return res.status(404).json({ success: false, message: 'Categoría no encontrada' });
+    }
+    res.json({ success: true, data: category });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.delete('/:id', authorize(...MANAGERS), async (req, res) => {
+  try {
+    const category = await Category.findByIdAndUpdate(req.params.id, { isActive: false }, { new: true });
+    if (!category) {
+      return res.status(404).json({ success: false, message: 'Categoría no encontrada' });
+    }
+    res.json({ success: true, message: 'Categoría eliminada' });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 router.get('/resolve-sku/:sku', async (req, res) => {
   try {
     const normalizedSku = resolveSku(req.params.sku);
@@ -42,10 +71,6 @@ router.get('/resolve-sku/:sku', async (req, res) => {
     }
 
     const prefix = extractSkuPrefix(normalizedSku);
-    if (!prefix) {
-      return res.status(400).json({ success: false, message: 'SKU sin prefijo numérico válido' });
-    }
-
     const category = await Category.findOne({ prefix, isActive: true });
     if (!category) {
       return res.status(404).json({

@@ -2,6 +2,8 @@ const router = require('express').Router();
 const Area = require('../models/Area');
 const { authenticate, authorize } = require('../middleware/auth');
 
+const MANAGERS = ['super_admin', 'admin'];
+
 router.use(authenticate);
 
 router.get('/', async (req, res) => {
@@ -13,7 +15,7 @@ router.get('/', async (req, res) => {
   }
 });
 
-router.post('/', authorize('super_admin'), async (req, res) => {
+router.post('/', authorize(...MANAGERS), async (req, res) => {
   try {
     const { name, code, description } = req.body;
     if (!name || !code) {
@@ -36,9 +38,12 @@ router.post('/', authorize('super_admin'), async (req, res) => {
   }
 });
 
-router.patch('/:id', authorize('super_admin'), async (req, res) => {
+router.patch('/:id', authorize(...MANAGERS), async (req, res) => {
   try {
-    const area = await Area.findByIdAndUpdate(req.params.id, req.body, {
+    const updates = { ...req.body };
+    if (updates.code) updates.code = updates.code.toUpperCase();
+
+    const area = await Area.findByIdAndUpdate(req.params.id, updates, {
       new: true,
       runValidators: true,
     });
@@ -46,6 +51,18 @@ router.patch('/:id', authorize('super_admin'), async (req, res) => {
       return res.status(404).json({ success: false, message: 'Área no encontrada' });
     }
     res.json({ success: true, data: area });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.delete('/:id', authorize(...MANAGERS), async (req, res) => {
+  try {
+    const area = await Area.findByIdAndUpdate(req.params.id, { isActive: false }, { new: true });
+    if (!area) {
+      return res.status(404).json({ success: false, message: 'Área no encontrada' });
+    }
+    res.json({ success: true, message: 'Área eliminada' });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }

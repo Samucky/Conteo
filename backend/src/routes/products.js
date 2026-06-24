@@ -4,12 +4,26 @@ const Category = require('../models/Category');
 const { authenticate, authorize } = require('../middleware/auth');
 const { findCategoryBySku, resolveSku } = require('../utils/skuParser');
 
+const MANAGERS = ['super_admin', 'admin'];
+const ALL_ROLES = ['super_admin', 'admin', 'user'];
+
 router.use(authenticate);
+
+const resolveAreaFilter = (user, queryArea) => {
+  if (user.role === 'user') {
+    return user.assignedArea?._id || user.assignedArea || null;
+  }
+  return queryArea || null;
+};
 
 router.get('/', async (req, res) => {
   try {
     const filter = { isActive: true };
-    if (req.query.area) filter.area = req.query.area;
+    const areaId = resolveAreaFilter(req.user, req.query.area);
+    if (areaId) filter.area = areaId;
+    else if (req.user.role === 'user') {
+      return res.status(403).json({ success: false, message: 'No tienes área asignada' });
+    }
 
     const products = await Product.find(filter)
       .populate('category', 'name prefix')
@@ -26,11 +40,15 @@ router.get('/by-sku/:sku', async (req, res) => {
   try {
     const normalizedSku = resolveSku(req.params.sku);
     if (!normalizedSku) {
-      return res.status(400).json({ success: false, message: 'SKU inválido (se requieren 6 dígitos tras omitir el primero)' });
+      return res.status(400).json({ success: false, message: 'SKU inválido' });
     }
 
     const filter = { sku: normalizedSku, isActive: true };
-    if (req.query.area) filter.area = req.query.area;
+    const areaId = resolveAreaFilter(req.user, req.query.area);
+    if (areaId) filter.area = areaId;
+    else if (req.user.role === 'user') {
+      return res.status(403).json({ success: false, message: 'No tienes área asignada' });
+    }
 
     const product = await Product.findOne(filter)
       .populate('category', 'name prefix')
@@ -46,7 +64,7 @@ router.get('/by-sku/:sku', async (req, res) => {
   }
 });
 
-router.post('/', authorize('super_admin', 'admin', 'user'), async (req, res) => {
+router.post('/', authorize(...ALL_ROLES), async (req, res) => {
   try {
     const { sku, name, expectedStock, area } = req.body;
 
@@ -56,27 +74,20 @@ router.post('/', authorize('super_admin', 'admin', 'user'), async (req, res) => 
 
     const normalizedSku = resolveSku(sku);
     if (!normalizedSku) {
-      return res.status(400).json({
-        success: false,
-        message: 'Código inválido: omite el primer dígito y usa 6 dígitos (ej. 0123456 → 123456)',
-      });
+      return res.status(400).json({ success: false, message: 'Código inválido (0 + 6 dígitos)' });
     }
 
     const category = await findCategoryBySku(normalizedSku, Category);
-
     if (!category) {
-      return res.status(400).json({
-        success: false,
-        message: 'No se pudo determinar la categoría desde el prefijo del SKU',
-      });
+      return res.status(400).json({ success: false, message: 'Categoría no encontrada para el prefijo del SKU' });
     }
 
     let targetArea = area;
     if (req.user.role === 'user') {
-      if (!req.user.assignedArea) {
+      targetArea = req.user.assignedArea?._id || req.user.assignedArea;
+      if (!targetArea) {
         return res.status(403).json({ success: false, message: 'No tienes área asignada' });
       }
-      targetArea = req.user.assignedArea._id || req.user.assignedArea;
     }
 
     if (!targetArea) {
@@ -107,20 +118,37 @@ router.post('/', authorize('super_admin', 'admin', 'user'), async (req, res) => 
   }
 });
 
-router.patch('/:id/stock', authorize('super_admin', 'admin'), async (req, res) => {
+router.patch('/:id', authorize(...MANAGERS), async (req, res) => {
   try {
-    const { expectedStock } = req.body;
-    const product = await Product.findByIdAndUpdate(
-      req.params.id,
-      { expectedStock },
-      { new: true, runValidators: true }
-    ).populate('category', 'name prefix');
+    const { name, expectedStock } = req.body;
+    const updates = {};
+    if (name !== undefined) updates.name = name;
+    if (expectedStock !== undefined) updates.expectedStock = expectedStock;
+
+    const product = await Product.findByIdAndUpdate(req.params.id, updates, {
+      new: true,
+      runValidators: true,
+    })
+      .populate('category', 'name prefix')
+      .populate('area', 'name code');
 
     if (!product) {
       return res.status(404).json({ success: false, message: 'Producto no encontrado' });
     }
 
     res.json({ success: true, data: product });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.delete('/:id', authorize(...MANAGERS), async (req, res) => {
+  try {
+    const product = await Product.findByIdAndUpdate(req.params.id, { isActive: false }, { new: true });
+    if (!product) {
+      return res.status(404).json({ success: false, message: 'Producto no encontrado' });
+    }
+    res.json({ success: true, message: 'Producto eliminado del inventario' });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
